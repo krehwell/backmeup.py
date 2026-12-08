@@ -14,7 +14,15 @@ cargo build --release
 ./target/release/backmeupbyvid decode photos.mp4 photos.zip
 ```
 
-Got a folder? Zip it first. Get a YouTube upload back with `yt-dlp -f "bv[height=1080]" <url>`, then decode it.
+Got a folder? Zip it first.
+
+Get a YouTube upload back, then decode it. Private videos need the browser that is logged in to that channel:
+
+```sh
+yt-dlp --cookies-from-browser chrome -f "bv[height=1080]" -o photos.mp4 <url>
+```
+
+It has to be the 1080p version. YouTube Studio's download button and sites like savefrom often give 720p or less, and decode refuses those. Right after upload YouTube may only have 360p ready, wait a few hours for a long video.
 
 ## What to expect
 
