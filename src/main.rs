@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::process::{exit, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const W: usize = 1920;
 const H: usize = 1080;
@@ -20,6 +21,51 @@ const HEADER: usize = 8 + 32; // file size (u64 BE) + sha256
 fn die(msg: String) -> ! {
     eprintln!("{msg}");
     exit(1)
+}
+
+const SLOW: Duration = Duration::from_secs(5 * 60); // warn once when a job will take longer
+
+struct Progress {
+    total: u64,
+    start: Instant,
+    last: Instant,
+    warned: bool,
+}
+
+impl Progress {
+    fn new(total: u64) -> Self {
+        let now = Instant::now();
+        Progress { total, start: now, last: now, warned: false }
+    }
+
+    // Redraws at most once a second: "41.2%  270984/657694 frames  ~58m left"
+    fn tick(&mut self, done: u64) {
+        if self.last.elapsed() < Duration::from_secs(1) && done < self.total {
+            return;
+        }
+        self.last = Instant::now();
+        let spent = self.start.elapsed().as_secs_f64();
+        let left = Duration::from_secs_f64(spent / done.max(1) as f64 * (self.total - done) as f64);
+        if !self.warned && spent > 5.0 && left > SLOW {
+            self.warned = true;
+            eprintln!("\rheads up: this takes about {}, keep the terminal open", fmt(left));
+        }
+        let pct = done as f64 * 100.0 / self.total as f64;
+        eprint!("\r\x1b[K{pct:.1}%  {done}/{} frames  ~{} left", self.total, fmt(left));
+    }
+
+    fn finish(&self) {
+        eprintln!("\r\x1b[K{} frames in {}", self.total, fmt(self.start.elapsed()));
+    }
+}
+
+fn fmt(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
 }
 
 fn sha256(path: &str) -> [u8; 32] {
@@ -56,12 +102,15 @@ fn encode(src: &str, dst: &str) {
 
     let mut data = vec![0u8; FRAME_BYTES];
     let mut img = vec![0u8; W * H];
+    eprintln!("hashing {src}...");
+    let hash = sha256(src);
+    let mut bar = Progress::new(total);
     for i in 0..total {
         data.fill(0);
         let mut start = 0;
         if i == 0 {
             data[..8].copy_from_slice(&size.to_be_bytes());
-            data[8..HEADER].copy_from_slice(&sha256(src));
+            data[8..HEADER].copy_from_slice(&hash);
             start = HEADER;
         }
         fill(&mut f, &mut data[start..]);
@@ -77,15 +126,14 @@ fn encode(src: &str, dst: &str) {
             }
         }
         out.write_all(&img).unwrap_or_else(|e| die(format!("ffmpeg pipe: {e}")));
-        if i % 1000 == 0 {
-            eprint!("\r{i}/{total} frames");
-        }
+        bar.tick(i + 1);
     }
     drop(out);
     if !ff.wait().unwrap().success() {
         die("ffmpeg failed".into());
     }
-    eprintln!("\r{total}/{total} frames, {:.2}h of video", total as f64 / FPS as f64 / 3600.0);
+    bar.finish();
+    eprintln!("{dst}: {} of video", fmt(Duration::from_secs(total / FPS as u64)));
 }
 
 fn decode(src: &str, dst: &str) {
@@ -102,6 +150,8 @@ fn decode(src: &str, dst: &str) {
     let mut data = vec![0u8; FRAME_BYTES];
     let (mut size, mut want, mut left) = (None, [0u8; 32], 0u64);
     let mut h = Sha256::new();
+    let mut bar = Progress::new(1);
+    let mut frames = 0;
     while fill(&mut vid, &mut img) == W * H {
         data.fill(0);
         for r in 0..ROWS {
@@ -122,6 +172,7 @@ fn decode(src: &str, dst: &str) {
             let n = u64::from_be_bytes(data[..8].try_into().unwrap());
             want.copy_from_slice(&data[8..HEADER]);
             size = Some(n);
+            bar = Progress::new((HEADER as u64 + n).div_ceil(FRAME_BYTES as u64));
             left = n;
             chunk = &data[HEADER..];
         }
@@ -129,7 +180,10 @@ fn decode(src: &str, dst: &str) {
         out.write_all(chunk).unwrap();
         h.update(chunk);
         left -= chunk.len() as u64;
+        frames += 1;
+        bar.tick(frames);
         if left == 0 {
+            bar.finish();
             break;
         }
     }
