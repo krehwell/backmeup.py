@@ -20,7 +20,8 @@ backmeup restore ricoh ~/restored   # get it back as ~/restored/ricoh
 ```
 
 - `login` asks for an api id once (create an app at [my.telegram.org/apps](https://my.telegram.org/apps)), then shows a QR. Scan it in Telegram: Settings > Devices > Link Desktop Device. It makes a private channel named "backmeup" for your backups.
-- Files are sent as originals, not compressed. The caption holds the folder path and sha256.
+- Files are sent as plain originals: not compressed, no caption.
+- Each backup also gets one small `<name>.backmeup.json` file in the chat. It remembers every path and sha256, so do not delete it.
 - Stopped halfway? Run the same command again. Files already there are skipped, `list` shows what is incomplete.
 - Restore checks every file against its sha256 and rebuilds the folder as it was.
 - Never overwrites: restore into a place where the name does not exist yet.

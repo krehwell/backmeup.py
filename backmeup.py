@@ -24,7 +24,7 @@ from telethon import TelegramClient, errors, utils
 from telethon.sessions import StringSession
 from telethon.tl.functions.channels import CreateChannelRequest
 from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
-from telethon.tl.types import DocumentAttributeFilename, InputFile, InputFileBig, PeerChannel
+from telethon.tl.types import DocumentAttributeFilename, InputFile, InputFileBig, InputMessagesFilterDocument, PeerChannel
 
 HOME = os.path.expanduser("~/.config/backmeup")
 CONFIG = os.path.join(HOME, "config.json")
@@ -54,8 +54,8 @@ def clock(s):
 class Bar:
     """One progress line for a whole job: 42.0%  4.20 GB/10.00 GB  6.1 MB/s  ~15m50s left"""
 
-    def __init__(self, label, total, done=0):
-        self.label, self.total, self.base = label, total, done
+    def __init__(self, label, total, done=0, hint=" if it stops, run the same command again to resume"):
+        self.label, self.total, self.base, self.hint = label, total, done, hint
         self.start = self.last = time.time()
         self.warned = False
 
@@ -71,7 +71,7 @@ class Bar:
         left = (self.total - done) / speed if speed > 0 else 0
         if not self.warned and now - self.start > 10 and left > 300:
             self.warned = True
-            print(f"\r\x1b[Kheads up: about {clock(left)} to go. if it stops, run the same command again to resume")
+            print(f"\r\x1b[Kheads up: about {clock(left)} to go.{self.hint}")
         print(f"\r\x1b[K{self.label}  {done * 100 / self.total:.1f}%  {size(done)}/{size(self.total)}  "
               f"{speed / 1e6:.1f} MB/s  ~{clock(left)} left", end="", flush=True)
 
@@ -228,35 +228,30 @@ async def login():
     print(f"ok: logged in as {me.first_name}, backups go to your private \"{CHANNEL}\" channel")
 
 
-TAG = "#backmeup "
+MANIFEST = ".backmeup.json"  # one small file per backup in the chat: paths, sha256 and message ids
 
 
-def caption(name, rel, f, of, part=None):
-    """Readable in the chat, and all restore needs:
-    #backmeup ricoh/sub/R0001.JPG
-    sha256:<hex> size:<bytes> of:<files in this backup> [part:1/3 part_sha256:<hex>]"""
-    line = f"sha256:{f['sha256']} size:{f['size']} of:{of}"
-    if part:
-        line += f" part:{part[0]}/{part[1]} part_sha256:{part[2]}"
-    return f"{TAG}{name}/{rel}\n{line}" if rel else f"{TAG}{name}\n{line}"
+def journal_path(ch, name):
+    return os.path.join(HOME, "journal", f"{utils.get_peer_id(ch)}-{name.replace(os.sep, '_')}.jsonl")
 
 
-async def index(tg, ch):
-    """name -> {"files": {rel: file}, "date", "of"} from the captions in the chat. Newest copy of a file wins."""
+async def index(tg, ch, cfg):
+    """name -> manifest of every backup in the chat. Files carry no caption, the manifest knows them."""
+    key = str(utils.get_peer_id(ch))
+    known = cfg.get("manifests", {}).get(key, [])
+    msgs = {m.id: m for m in (await tg.get_messages(ch, ids=known) if known else []) if m}
+    # search finds manifests made on another machine; it lags a little, so fresh ones come from `known`
+    async for m in tg.iter_messages(ch, search=MANIFEST, filter=InputMessagesFilterDocument):
+        msgs[m.id] = m
     found = {}
-    async for m in tg.iter_messages(ch):  # no search=: Telegram search lags behind fresh uploads
+    for mid in sorted(msgs):  # newest manifest of a name wins
+        m = msgs[mid]
+        if not (m.file and (m.file.name or "").endswith(MANIFEST)):
+            continue
         try:
-            head, line = (m.message or "").split("\n")[:2]
-            if not head.startswith(TAG) or not m.file:
-                continue
-            name, _, rel = head[len(TAG):].partition("/")
-            kv = dict(x.split(":", 1) for x in line.split())
-            part, parts = (int(x) for x in kv.get("part", "1/1").split("/"))
-            b = found.setdefault(name, {"name": name, "files": {}, "date": m.date, "of": int(kv["of"])})
-            f = b["files"].setdefault(rel, {"sha256": kv["sha256"], "size": int(kv["size"]), "parts": parts, "msgs": {}})
-            if f["sha256"] == kv["sha256"]:
-                f["msgs"].setdefault(part, (m, kv.get("part_sha256", kv["sha256"])))
-        except (ValueError, KeyError):
+            b = json.loads(await tg.download_media(m, bytes))
+            found[b["name"]] = {**b, "msg": m}
+        except (ValueError, KeyError, TypeError):
             continue
     return found
 
@@ -292,7 +287,7 @@ def hash_file(path, part, tick):
                 left -= len(chunk)
                 tick(len(chunk))
             parts.append(ph.hexdigest())
-    return {"sha256": h.hexdigest(), "size": total, "part_shas": parts}
+    return {"sha256": h.hexdigest(), "size": total, "part_sha256": parts}
 
 
 async def backup(paths, to):
@@ -303,20 +298,40 @@ async def backup(paths, to):
     part = PART or (3900 if cfg.get("premium") else 1900) * MIB
     async with client(cfg) as tg:
         ch = await channel(tg, cfg, to)
-        have = await index(tg, ch)
+        have = await index(tg, ch, cfg)
         conns = await connections(tg, cfg)
         for p in paths:
             name, files = scan(os.path.abspath(p.rstrip("/")))
             if not files:
                 print(f"{name}: no files in it, skipped")
                 continue
-            await upload(conns, ch, have.get(name, {"files": {}})["files"], name, files, part)
+            await upload(conns, ch, cfg, have.get(name), name, files, part)
         await asyncio.gather(*(c.disconnect() for c in conns[1:]))
     print("done. see it with: backmeup list")
 
 
-async def upload(conns, ch, old, name, files, part):
+async def upload(conns, ch, cfg, old, name, files, part):
     tg = conns[0]
+    # what is already in the chat: the manifest, plus the journal of a run that was stopped before it could post one
+    state = dict(old["files"]) if old else {}
+    jpath = journal_path(ch, name)
+    if os.path.exists(jpath):
+        with open(jpath) as j:
+            for line in j:
+                e = json.loads(line)
+                f = state.get(e["path"])
+                if not f or f["sha256"] != e["sha256"]:
+                    f = state[e["path"]] = {"sha256": e["sha256"], "size": e["size"], "parts": e["parts"], "msgs": {}, "part_sha256": {}}
+                f["msgs"][str(e["part"])] = e["msg"]
+                f["part_sha256"][str(e["part"])] = e["part_sha256"]
+    # drop what was deleted from the chat since, so it gets uploaded again
+    ids = [i for f in state.values() for i in f["msgs"].values()]
+    alive = set()
+    for k in range(0, len(ids), 100):
+        alive |= {m.id for m in await tg.get_messages(ch, ids=ids[k:k + 100]) if m and m.file}
+    for f in state.values():
+        f["msgs"] = {p: i for p, i in f["msgs"].items() if i in alive}
+
     total = sum(os.path.getsize(path) for _, path in files) or 1
     bar, seen = Bar(f"checking {name}", total), 0
 
@@ -328,67 +343,90 @@ async def upload(conns, ch, old, name, files, part):
     todo, skipped = [], 0
     for rel, path in files:
         f = hash_file(path, part, tick)
-        o = old.get(rel)
-        missing = [i for i in range(len(f["part_shas"]))
-                   if not (o and o["sha256"] == f["sha256"] and i + 1 in o["msgs"])]
+        o = state.get(rel)
+        if not o or o["sha256"] != f["sha256"]:
+            o = state[rel] = {"sha256": f["sha256"], "size": f["size"], "parts": len(f["part_sha256"]), "msgs": {}, "part_sha256": {}}
+        missing = [i for i in range(o["parts"]) if str(i + 1) not in o["msgs"]]
         if missing:
             todo.append((rel, path, f, missing))
         skipped += f["size"] - sum(min(part, f["size"] - i * part) for i in missing)
     count = f"{len(files)} file{'s' * (len(files) > 1)}"
-    if not todo:
+    if not todo and old and not os.path.exists(jpath):
         bar.end(f"{name}: already backed up ({count}, {size(total)}), skipped")
         return
-    if skipped:
+    if skipped and todo:
         bar.end(f"{name}: resuming, {len(files) - len(todo)} of {count} already there")
     bar, sent = Bar(f"{name} [{count}]", total, done=skipped), skipped
-    for rel, path, f, missing in todo:
-        n = len(f["part_shas"])
-        for i in missing:
-            start, length = i * part, min(part, f["size"] - i * part)
-            fname = os.path.basename(path) if n == 1 else f"{os.path.basename(path)}.{i + 1:03d}"
-            handle = await fast_upload(conns, path, start, length, fname, lambda d, _t, base=sent: bar.show(base + d))
-            await tg.send_file(ch, handle, force_document=True, attributes=[DocumentAttributeFilename(fname)],
-                               caption=caption(name, rel, f, len(files), (i + 1, n, f["part_shas"][i]) if n > 1 else None))
-            sent += length
+    os.makedirs(os.path.dirname(jpath), exist_ok=True)
+    try:
+        with open(jpath, "a") as j:
+            for rel, path, f, missing in todo:
+                n = len(f["part_sha256"])
+                for i in missing:
+                    start, length = i * part, min(part, f["size"] - i * part)
+                    fname = os.path.basename(path) if n == 1 else f"{os.path.basename(path)}.{i + 1:03d}"
+                    handle = await fast_upload(conns, path, start, length, fname, lambda d, _t, base=sent: bar.show(base + d))
+                    m = await tg.send_file(ch, handle, force_document=True, attributes=[DocumentAttributeFilename(fname)])
+                    state[rel]["msgs"][str(i + 1)] = m.id
+                    state[rel]["part_sha256"][str(i + 1)] = f["part_sha256"][i]
+                    j.write(json.dumps({"path": rel, "sha256": f["sha256"], "size": f["size"], "parts": n,
+                                        "part": i + 1, "msg": m.id, "part_sha256": f["part_sha256"][i]}) + "\n")
+                    j.flush()
+                    sent += length
+    finally:
+        # also runs on Ctrl-C, so the chat always knows what it holds. if this fails too, the journal still does
+        missing = sum(not whole(state[rel]) for rel, _ in files)
+        doc = json.dumps({"backmeup": 1, "name": name, "missing": missing, "files": state}).encode()
+        m = await asyncio.shield(tg.send_file(ch, doc, force_document=True, attributes=[DocumentAttributeFilename(name + MANIFEST)]))
+        if old:
+            await asyncio.shield(tg.delete_messages(ch, [old["msg"].id]))
+        cfg.setdefault("manifests", {})[str(utils.get_peer_id(ch))] = \
+            [i for i in cfg.get("manifests", {}).get(str(utils.get_peer_id(ch)), []) if not old or i != old["msg"].id] + [m.id]
+        save(cfg)
+        os.remove(jpath)
     bar.end(f"{name}: backed up, {count}, {size(total)}")
 
 
 async def list_(to):
     cfg = load()
     async with client(cfg) as tg:
-        found = await index(tg, await channel(tg, cfg, to))
+        found = await index(tg, await channel(tg, cfg, to), cfg)
     if not found:
         print("nothing backed up yet. try: backmeup ~/Pictures/some-folder")
         return
-    for b in sorted(found.values(), key=lambda b: b["date"]):
-        files = b["files"].values()
-        got = sum(whole(f) for f in files)
-        state = "" if got >= b["of"] else f"  INCOMPLETE {got}/{b['of']} files, run the backup again to finish"
-        print(f"{b['date'].astimezone():%Y-%m-%d %H:%M}  {size(sum(f['size'] for f in files)):>9}  "
+    for b in sorted(found.values(), key=lambda b: b["msg"].date):
+        files = [f for f in b["files"].values() if whole(f)]
+        state = f"  INCOMPLETE, {b['missing']} files to go, run the backup again to finish" if b["missing"] else ""
+        print(f"{b['msg'].date.astimezone():%Y-%m-%d %H:%M}  {size(sum(f['size'] for f in files)):>9}  "
               f"{len(files):>5} file{'s' * (len(files) > 1):1}  {b['name']}{state}")
 
 
 async def restore(name, out, to):
     cfg = load()
     async with client(cfg) as tg:
-        found = await index(tg, await channel(tg, cfg, to))
+        ch = await channel(tg, cfg, to)
+        found = await index(tg, ch, cfg)
         match = [n for n in found if n == name] or [n for n in found if n.startswith(name)]
         if not match:
             die(f"no backup named {name}. see what is there: backmeup list")
         if len(match) > 1:
             die(f"{name} matches {', '.join(sorted(match))}. use the full name")
         b = found[match[0]]
-        broken = [rel or b["name"] for rel, f in b["files"].items() if not whole(f)]
-        if broken:
-            die(f"{len(broken)} file(s) not fully uploaded ({', '.join(broken[:3])}...), run the backup again first")
+        files = {rel: f for rel, f in b["files"].items() if whole(f)}
         target = os.path.join(out, b["name"])
         if os.path.exists(target):
             die(f"{target} already exists, restore into another dir: backmeup restore {name} <dir>")
-        if len(b["files"]) < b["of"]:
-            print(f"warning: this backup was stopped early, it has {len(b['files'])} of {b['of']} files")
-        total = sum(f["size"] for f in b["files"].values()) or 1
-        count = f"{len(b['files'])} file{'s' * (len(b['files']) > 1)}"
-        bar, got = Bar(f"{b['name']} [{count}]", total), 0
+        if b["missing"]:
+            print(f"warning: this backup was stopped early, {b['missing']} files never got uploaded")
+        ids, msgs = [i for f in files.values() for i in f["msgs"].values()], {}
+        for k in range(0, len(ids), 100):
+            msgs.update({m.id: m for m in await tg.get_messages(ch, ids=ids[k:k + 100]) if m and m.file})
+        gone = [rel or b["name"] for rel, f in files.items() if any(i not in msgs for i in f["msgs"].values())]
+        if gone:
+            die(f"{len(gone)} file(s) were deleted from the chat ({', '.join(gone[:3])}{'...' * (len(gone) > 3)}). back the folder up again to refill them")
+        total = sum(f["size"] for f in files.values()) or 1
+        count = f"{len(files)} file{'s' * (len(files) > 1)}"
+        bar, got = Bar(f"{b['name']} [{count}]", total, hint=""), 0
         root = os.path.realpath(target)
         conns = await connections(tg, cfg)
         slots = asyncio.Semaphore(len(conns))  # one file per connection at a time
@@ -403,21 +441,20 @@ async def restore(name, out, to):
             async with slots:
                 with open(dst + ".part", "wb") as w:
                     for i in range(1, f["parts"] + 1):
-                        msg, want = f["msgs"][i]
                         ph = hashlib.sha256()
-                        async for chunk in conns[k % len(conns)].iter_download(msg.media, request_size=MIB):
+                        async for chunk in conns[k % len(conns)].iter_download(msgs[f["msgs"][str(i)]].media, request_size=MIB):
                             w.write(chunk)
                             h.update(chunk)
                             ph.update(chunk)
                             got += len(chunk)
                             bar.show(got)
-                        if ph.hexdigest() != want:
+                        if ph.hexdigest() != f["part_sha256"][str(i)]:
                             die(f"\n{rel or b['name']} came back damaged (sha256 differs), kept as {dst}.part. run restore again")
             if h.hexdigest() != f["sha256"]:
                 die(f"\n{rel or b['name']} sha256 differs from the original, kept as {dst}.part")
             os.rename(dst + ".part", dst)
 
-        await asyncio.gather(*(fetch(k, rel, f) for k, (rel, f) in enumerate(sorted(b["files"].items()))))
+        await asyncio.gather(*(fetch(k, rel, f) for k, (rel, f) in enumerate(sorted(files.items()))))
         await asyncio.gather(*(c.disconnect() for c in conns[1:]))
         bar.end(f"{b['name']}: restored {count}, {size(total)}, every sha256 matches the original")
     print(f"done: {target}")
