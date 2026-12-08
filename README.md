@@ -24,6 +24,19 @@ yt-dlp --cookies-from-browser chrome -f "bv[height=1080]" -o photos.mp4 <url>
 
 It has to be the 1080p version. YouTube Studio's download button and sites like savefrom often give 720p or less, and decode refuses those. Right after upload YouTube may only have 360p ready, wait a few hours for a long video.
 
+## Telegram instead
+
+`telegram.py` puts files in your own Telegram Saved Messages as they are, no video needed. Up to 2 GB a file (4 GB with Premium), split bigger ones with `split -b 1900m`.
+
+```sh
+uv run telegram.py login                       # once: api id from my.telegram.org/apps, then phone + code
+uv run telegram.py send photos.zip.part-*      # skips files already uploaded
+uv run telegram.py get photos.zip.part- out/   # downloads, checks sha256
+cat out/photos.zip.part-* > photos.zip
+```
+
+`login` needs a real terminal for the code. The login is saved in `~/.config/backmeupbyvid/`, keep it private, it is full access to your Telegram.
+
 ## What to expect
 
 - 1 frame holds 16,200 bytes. 1 GB is about 43 minutes of video.
