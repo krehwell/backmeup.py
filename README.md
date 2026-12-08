@@ -22,6 +22,7 @@ Got a folder? Zip it first. Get a YouTube upload back with `yt-dlp -f "bv[height
 - The video is about 4.4x bigger than the file.
 - Encode runs at about 150 frames/s, decode is about 3x faster. Both show percent and time left, and warn once if the job takes over 5 minutes.
 - Tested: a 1080p YouTube upload, downloaded back with yt-dlp, decodes byte for byte.
-- The first frame stores the file size and sha256. Decode says `ok` only if the file comes back exactly the same.
+- The first frame stores the file size and sha256. Decode writes to `<file>.part` and renames it only when the sha256 matches.
+- Never overwrites: the output must not exist yet, so a decode can not wipe your original.
 
 Fork of [KKarmugil/Infinite_Storage_Glitch](https://github.com/KKarmugil/Infinite_Storage_Glitch) (Python), which is based on [DvorakDwarf/Infinite-Storage-Glitch](https://github.com/DvorakDwarf/Infinite-Storage-Glitch).
