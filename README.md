@@ -1,4 +1,4 @@
-# backmybyvid
+# backmeupbyvid
 
 Back up any file as a video. Each bit becomes a 4x4 black or white square in a 1080p, 24fps video, so you can store it anywhere that keeps videos, like an unlisted YouTube upload.
 
@@ -10,8 +10,8 @@ Needs `ffmpeg` and Rust.
 
 ```sh
 cargo build --release
-./target/release/backmybyvid encode photos.zip photos.mp4
-./target/release/backmybyvid decode photos.mp4 photos.zip
+./target/release/backmeupbyvid encode photos.zip photos.mp4
+./target/release/backmeupbyvid decode photos.mp4 photos.zip
 ```
 
 Got a folder? Zip it first. Get a YouTube upload back with `yt-dlp -f "bv[height=1080]" <url>`, then decode it.

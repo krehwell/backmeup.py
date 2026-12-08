@@ -1,7 +1,7 @@
 //! Store any file as a black/white 1080p video, and get it back.
 //!
-//! backmybyvid encode photos.zip photos.mp4
-//! backmybyvid decode photos.mp4 photos.zip
+//! backmeupbyvid encode photos.zip photos.mp4
+//! backmeupbyvid decode photos.mp4 photos.zip
 
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -147,6 +147,6 @@ fn main() {
     match a.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [_, "encode", src, dst] => encode(src, dst),
         [_, "decode", src, dst] => decode(src, dst),
-        _ => die("usage:\n  backmybyvid encode <file> <video.mp4>\n  backmybyvid decode <video.mp4> <file>".into()),
+        _ => die("usage:\n  backmeupbyvid encode <file> <video.mp4>\n  backmeupbyvid decode <video.mp4> <file>".into()),
     }
 }
