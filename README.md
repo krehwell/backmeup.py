@@ -1,49 +1,43 @@
-# backmeupbyvid
+# backmeup
 
-Back up any file as a video. Each bit becomes a 4x4 black or white square in a 1080p, 24fps video, so you can store it anywhere that keeps videos, like an unlisted YouTube upload.
+Back up files and folders to your own private Telegram channel. Every file goes up as it is, so you can open and preview your photos right in Telegram.
 
-![demo](https://user-images.githubusercontent.com/86147453/221376499-1e7e894a-1d76-4d59-90ec-90ccf7fb6fd0.gif)
+## Install
+
+Needs [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv tool install git+https://github.com/krehwell/backmeup
+```
 
 ## Use
 
-Needs `ffmpeg` and Rust.
-
 ```sh
-cargo build --release
-./target/release/backmeupbyvid encode photos.zip photos.mp4
-./target/release/backmeupbyvid decode photos.mp4 photos.zip
+backmeup login                      # once
+backmeup ~/Pictures/ricoh           # back up a folder or files
+backmeup list                       # what is backed up
+backmeup restore ricoh ~/restored   # get it back as ~/restored/ricoh
 ```
 
-Got a folder? Zip it first.
+- `login` asks for an api id once (create an app at [my.telegram.org/apps](https://my.telegram.org/apps)), then shows a QR. Scan it in Telegram: Settings > Devices > Link Desktop Device. It makes a private channel named "backmeup" for your backups.
+- Files are sent as originals, not compressed. The caption holds the folder path and sha256.
+- Stopped halfway? Run the same command again. Files already there are skipped, `list` shows what is incomplete.
+- Restore checks every file against its sha256 and rebuilds the folder as it was.
+- Never overwrites: restore into a place where the name does not exist yet.
+- Files over 1900 MiB (3900 MiB with Premium) are split into parts and joined again on restore.
+- Hidden files like `.DS_Store` are left out.
 
-Get a YouTube upload back, then decode it. Private videos need the browser that is logged in to that channel:
-
-```sh
-yt-dlp --cookies-from-browser chrome -f "bv[height=1080]" -o photos.mp4 <url>
-```
-
-It has to be the 1080p version. YouTube Studio's download button and sites like savefrom often give 720p or less, and decode refuses those. Right after upload YouTube may only have 360p ready, wait a few hours for a long video.
-
-## Telegram instead
-
-`telegram.py` puts files in your own Telegram Saved Messages as they are, no video needed. Up to 2 GB a file (4 GB with Premium), split bigger ones with `split -b 1900m`.
+## Another group
 
 ```sh
-uv run telegram.py login                       # once: api id from my.telegram.org/apps, then phone + code
-uv run telegram.py send photos.zip.part-*      # skips files already uploaded
-uv run telegram.py get photos.zip.part- out/   # downloads, checks sha256
-cat out/photos.zip.part-* > photos.zip
+backmeup --to "Family Photos" ~/Pictures/trip   # a group or channel by name, @username or t.me link
+backmeup ~/Pictures/next-trip                   # goes to "Family Photos" again, it is remembered
+backmeup --to me file.zip                       # your Saved Messages
+backmeup --to backmeup file.zip                 # back to the default channel
 ```
 
-`login` needs a real terminal for the code. The login is saved in `~/.config/backmeupbyvid/`, keep it private, it is full access to your Telegram.
+## Speed
 
-## What to expect
+It uploads over 4 connections at once. On a 64 Mbps line that is about 6.5 MB/s (81% of the line), where a plain upload gets 2.4 MB/s.
 
-- 1 frame holds 16,200 bytes. 1 GB is about 43 minutes of video.
-- The video is about 4.4x bigger than the file.
-- Encode runs at about 150 frames/s, decode is about 3x faster. Both show percent and time left, and warn once if the job takes over 5 minutes.
-- Tested: a 1080p YouTube upload, downloaded back with yt-dlp, decodes byte for byte.
-- The first frame stores the file size and sha256. Decode writes to `<file>.part` and renames it only when the sha256 matches.
-- Never overwrites: the output must not exist yet, so a decode can not wipe your original.
-
-Fork of [KKarmugil/Infinite_Storage_Glitch](https://github.com/KKarmugil/Infinite_Storage_Glitch) (Python), which is based on [DvorakDwarf/Infinite-Storage-Glitch](https://github.com/DvorakDwarf/Infinite-Storage-Glitch).
+Your login lives in `~/.config/backmeup/`. Keep it private, it is full access to your Telegram.

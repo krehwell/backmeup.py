@@ -1,0 +1,13 @@
+[project]
+name = "backmeup"
+version = "0.1.0"
+description = "Back up files and folders to your own private Telegram channel"
+requires-python = ">=3.10"
+dependencies = ["telethon", "cryptg", "qrcode"]
+
+[project.scripts]
+backmeup = "backmeup:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
