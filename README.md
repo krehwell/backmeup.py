@@ -7,19 +7,28 @@ Back up files and folders to your own private Telegram channel. Every file goes 
 Needs [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv tool install git+https://github.com/krehwell/backmeup
+uv tool install git+https://github.com/krehwell/backmeup.py
 ```
+
+## First time
+
+Telegram wants every user to have their own api id. It is free and you do it once, about 2 minutes:
+
+1. Open [my.telegram.org/apps](https://my.telegram.org/apps) and log in with your phone number.
+2. Fill in "App title" and "Short name" with anything, then press "Create application".
+3. Run `backmeup login` and paste the `api_id` and `api_hash` from that page.
+4. Scan the QR it shows: Telegram on your phone > Settings > Devices > Link Desktop Device.
+
+Login makes a private channel named "backmeup" for your backups. On a new machine, do steps 3 and 4 again with the same api id. Your old backups show up in `backmeup list`.
 
 ## Use
 
 ```sh
-backmeup login                      # once
 backmeup ~/Pictures/ricoh           # back up a folder or files
 backmeup list                       # what is backed up
 backmeup restore ricoh ~/restored   # get it back as ~/restored/ricoh
 ```
 
-- `login` asks for an api id once (create an app at [my.telegram.org/apps](https://my.telegram.org/apps)), then shows a QR. Scan it in Telegram: Settings > Devices > Link Desktop Device. It makes a private channel named "backmeup" for your backups.
 - Files are sent as plain originals: not compressed, no caption.
 - Each backup also gets one small `<name>.backmeup.json` file in the chat. It remembers every path and sha256, so do not delete it.
 - Stopped halfway? Run the same command again. Files already there are skipped, `list` shows what is incomplete.
